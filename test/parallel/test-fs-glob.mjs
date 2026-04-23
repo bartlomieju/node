@@ -2,7 +2,7 @@ import * as common from '../common/index.mjs';
 import tmpdir from '../common/tmpdir.js';
 import { resolve, dirname, sep, relative, join, isAbsolute } from 'node:path';
 import { mkdir, writeFile, symlink, glob as asyncGlob } from 'node:fs/promises';
-import { glob, globSync, Dirent, chmodSync, writeFileSync, rmSync } from 'node:fs';
+import { glob, globSync, Dirent, chmodSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { test, describe } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -558,6 +558,57 @@ describe('globSync - ENOTDIR', function() {
       } catch {
         // ignore
       }
+    }
+  });
+});
+
+// Regression test: **/../* patterns must not skip siblings.
+// The ".." handler in glob can queue the same path multiple times via the
+// LIFO queue. If a duplicate entry is processed first (adding it to the cache),
+// and then the parent directory iterates its children, the inner cache.seen
+// check used `return` which aborted the entire method — skipping all remaining
+// siblings. Which siblings were skipped depended on readdir ordering, making
+// the existing pattern tests flaky. This test uses an isolated fixture to
+// verify the fix deterministically.
+describe('glob - **/../* must not skip siblings', function() {
+  const siblingDir = tmpdir.resolve('glob-sibling-test');
+  mkdirSync(resolve(siblingDir, 'a', 'b', 'c', 'd'), { recursive: true });
+  mkdirSync(resolve(siblingDir, 'a', 'c', 'd', 'c'), { recursive: true });
+  writeFileSync(resolve(siblingDir, 'a', 'x'), '');
+  writeFileSync(resolve(siblingDir, 'a', 'z'), '');
+
+  const expected = ['a/b', 'a/c', 'a/x', 'a/z'].map((p) => p.replaceAll('/', sep));
+
+  test('globSync', () => {
+    const results = globSync('a/**/../*', { cwd: siblingDir }).sort();
+    for (const entry of expected) {
+      assert.ok(
+        results.includes(entry),
+        `Expected "${entry}" in glob results, got: ${JSON.stringify(results)}`,
+      );
+    }
+  });
+
+  test('glob (callback)', async () => {
+    const promisified = promisify(glob);
+    const results = (await promisified('a/**/../*', { cwd: siblingDir })).sort();
+    for (const entry of expected) {
+      assert.ok(
+        results.includes(entry),
+        `Expected "${entry}" in glob results, got: ${JSON.stringify(results)}`,
+      );
+    }
+  });
+
+  test('fsPromises.glob', async () => {
+    const results = [];
+    for await (const item of asyncGlob('a/**/../*', { cwd: siblingDir })) results.push(item);
+    results.sort();
+    for (const entry of expected) {
+      assert.ok(
+        results.includes(entry),
+        `Expected "${entry}" in glob results, got: ${JSON.stringify(results)}`,
+      );
     }
   });
 });
